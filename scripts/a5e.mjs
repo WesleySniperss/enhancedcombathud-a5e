@@ -37,6 +37,17 @@ function getProficiencyIcon(prof) {
     return '<i style="margin-right:1ch;pointer-events:none" class="far fa-circle"></i>';
 }
 
+// Стандартні опції довгого відпочинку — ті самі, що підставляє діалог a5e.
+// Передавати лише restType не можна: тоді RestManager бачить "припаси не
+// витрачено і не проігноровано" і за КОЖЕН довгий відпочинок додає рівень втоми
+function longRestOptions() {
+    const setting = (key) => {
+        try { return !!game.settings.get("a5e", key); } catch (_err) { return false; }
+    };
+    const useSupply = setting("consumeSupplyByDefault") && !setting("simpleRests");
+    return { restType: "long", consumeSupply: useSupply, haven: !useSupply, ignoreSupply: !useSupply };
+}
+
 function addSign(val) { return val >= 0 ? `+${val}` : `${val}`; }
 
 // CONFIG.A5E значення — вже локалізовані рядки (performPreLocalization на i18nInit)
@@ -166,7 +177,11 @@ export function initConfig() {
         async function getTooltipDetails(item) {
             if (!item?.system) return {};
             const title    = item.name;
-            const raw      = item.system.description?.value ?? "";
+            // Опис в a5e — рядок. Невпізнаний предмет показуємо гравцям так само,
+            // як лист: лише з описом для невпізнаних
+            const hidden   = !!item.system.unidentified && !game.user.isGM;
+            const source   = hidden ? item.system.unidentifiedDescription : item.system.description;
+            const raw      = (typeof source === "string" ? source : source?.value) ?? "";
             const details  = [];
             const props    = [];
             let subtitle   = "";
@@ -230,10 +245,15 @@ export function initConfig() {
                 if (type === "npc") {
                     const cr = system.details?.cr ?? 0;
                     const crStr = (cr >= 1 || cr <= 0) ? cr : `1/${1 / cr}`;
-                    return `CR ${crStr} ${system.details?.creatureType ?? ""}`;
+                    const types = Array.from(system.details?.creatureTypes ?? [])
+                        .map(t => localizeConfig("creatureTypes", t)).join(", ");
+                    return `CR ${crStr} ${types}`;
                 }
                 if (type === "character") {
-                    return `Level ${system.details?.level ?? 0} ${system.details?.heritage ?? ""}`;
+                    // Спадок — предмет типу heritage, details.heritage лишився порожнім
+                    const level    = this.actor.levels?.character ?? system.details?.level ?? 0;
+                    const heritage = this.actor.heritage?.name ?? system.details?.heritage ?? "";
+                    return `Level ${level} ${heritage}`;
                 }
                 return "";
             }
@@ -277,9 +297,45 @@ export function initConfig() {
             get title() {
                 return `${game.i18n.localize("enhancedcombathud-a5e.hud.saves.name")} / ${game.i18n.localize("enhancedcombathud-a5e.hud.skills.name")}`;
             }
+
+            // ── Вкладка станів (Argon 6+) ──
+            // Багаторівневі стани (втома, розлад, сп'яніння, скверна) a5e тримає
+            // числом у system.attributes: клік додає рівень, правий клік знімає
+            getConditionLevel(status) {
+                const max   = CONFIG.A5E?.multiLevelConditionsMaxLevel?.[status.id];
+                const value = this.actor.system.attributes?.[status.id];
+                if (!Number.isFinite(max) || !Number.isFinite(value)) return null;
+                return { value, max };
+            }
+            // active передаємо завжди: в a5e toggleStatusEffect(id) без нього
+            // означає "увімкнути", тож зняти стан з панелі було б неможливо
+            async changeCondition(status, delta) {
+                if (this.getConditionLevel(status))
+                    return this.actor.toggleStatusEffect(status.id, { active: delta > 0 });
+                if (delta > 0)
+                    return this.actor.toggleStatusEffect(status.id, { active: !this.actor.statuses.has(status.id) });
+            }
+
+            // Ядро в refresh() оновлює лише вкладку станів, а перевірки, рятівні
+            // й навички лишаються старими до перевідкриття HUD. Перемальовуємо
+            // шухляду, тільки якщо самі числа змінились
+            get _bonusKey() {
+                const { abilities = {}, skills = {} } = this.actor?.system ?? {};
+                return JSON.stringify([
+                    Object.values(abilities).map(a => [a.check?.deterministicBonus, a.save?.deterministicBonus]),
+                    Object.values(skills).map(s => [s.deterministicBonus, s.proficient, s.ability]),
+                ]);
+            }
+            refresh() {
+                if (!this.actor || !this.element.isConnected) return;
+                if (this._renderedBonusKey !== this._bonusKey) return this.render();
+                super.refresh?.();
+            }
+
             get categories() {
                 const abilities = this.actor.system.abilities ?? {};
                 const skills    = this.actor.system.skills    ?? {};
+                this._renderedBonusKey = this._bonusKey;
 
                 const abilityButtons = Object.entries(abilities).map(([key, data]) => {
                     const label = CONFIG.A5E?.abilities?.[key] ?? key.toUpperCase();
@@ -297,7 +353,10 @@ export function initConfig() {
                     const label = localizeConfig("skills", key)
                         || key.replace(/([A-Z])/g, " $1").replace(/^./, s => s.toUpperCase());
                     const prof  = Number(data.proficient ?? 0); // легасі-дані можуть мати boolean
-                    const total = data.total ?? 0;
+                    // Поля total у навичок немає. Як і лист a5e: бонус навички
+                    // (майстерність + бонуси) плюс модифікатор її характеристики
+                    const total = (data.deterministicBonus ?? data.mod ?? 0)
+                                + (abilities[data.ability]?.check?.mod ?? 0);
                     return new A5eDrawerButton([
                         { label: getProficiencyIcon(prof) + label,
                           onClick: (ev) => this.actor.rollSkillCheck?.(key, { event: ev }) },
@@ -318,8 +377,10 @@ export function initConfig() {
 
         // ── Item Button ───────────────────────────────────────────────────────
         class A5eItemButton extends ARGON.MAIN.BUTTONS.ItemButton {
-            constructor({ item, activations = null }) {
-                super({ item });
+            // Решту опцій віддаємо ядру: закріплені слоти Argon 6 створюють нашу
+            // кнопку з inActionPanel: true
+            constructor({ activations = null, ...options }) {
+                super(options);
                 this._activations = activations;
             }
             get hasTooltip() { return true; }
@@ -336,6 +397,8 @@ export function initConfig() {
                 return { normal: feet[0], long: feet.length > 1 ? feet[feet.length - 1] : null };
             }
             get targets() {
+                // Без токена на сцені вибір цілей ядра падає, і клік не робить нічого
+                if (!this.token?.document) return null;
                 // A5E target.type: self | creature | object | creatureObject | other
                 const t = this._firstAction?.target;
                 if (!t) return null;
@@ -372,24 +435,18 @@ export function initConfig() {
             async _onLeftClick(event) {
                 ui.ARGON.interceptNextDialog(event.currentTarget);
                 const allActions = Object.entries(this.item.system.actions ?? {});
-                let used = null;
+                let actionId;
                 if (allActions.length === 1) {
                     // Single action — always activate directly, skip selection dialog
-                    used = allActions[0];
-                    await this.item.activate?.(used[0]);
+                    actionId = allActions[0][0];
                 } else if (allActions.length > 1 && this._activations) {
                     // Multiple actions — find the one matching this panel's activation type
                     const matching = allActions.filter(([, a]) => this._activations.includes(a?.activation?.type ?? null));
-                    if (matching.length === 1) {
-                        used = matching[0];
-                        await this.item.activate?.(used[0]);
-                    } else {
-                        await this.item.activate?.();
-                    }
-                } else {
-                    await this.item.activate?.();
+                    if (matching.length === 1) actionId = matching[0][0];
                 }
-                A5eItemButton.consumeActionEconomy(this.item, used?.[1]?.activation?.type);
+                // Дію списує хук a5e.itemActivate (нижче): activate() не чекає на
+                // діалог, тож тут ще невідомо, чи гравець його не скасує
+                await this.item.activate?.(actionId);
             }
             async _onRightClick(_event) { this.item?.sheet?.render(true); }
 
@@ -403,6 +460,13 @@ export function initConfig() {
                 else if (actionTypes.free.includes(act)     && p[3]) { p[3].isActionUsed = true; p[3].updateActionUse(); }
             }
         }
+
+        // Летить лише після підтвердження діалогу. actionId немає, коли предмет
+        // просто показали в чаті, — тоді дія не витрачається
+        Hooks.on("a5e.itemActivate", (item, { actionId, action } = {}) => {
+            if (!actionId || !ui.ARGON?._actor || item.parent !== ui.ARGON._actor) return;
+            A5eItemButton.consumeActionEconomy(item, action?.activation?.type);
+        });
 
         // ── Button Panel Button ───────────────────────────────────────────────
         class A5eButtonPanelButton extends ARGON.MAIN.BUTTONS.ButtonPanelButton {
@@ -441,7 +505,9 @@ export function initConfig() {
                          spell:   "modules/enhancedcombathud/icons/spell-book.webp",
                          feature: "modules/enhancedcombathud/icons/mighty-force.webp",
                          object:  "modules/enhancedcombathud/icons/drink-me.webp",
-                         maneuver:"modules/enhancedcombathud/icons/mighty-force.webp" }[this.type];
+                         // не mighty-force: у компактному стилі підписів немає, і
+                         // маневри не відрізнити від умінь
+                         maneuver:"modules/enhancedcombathud/icons/shield-bash.webp" }[this.type];
             }
 
             async activateListeners(html) {
@@ -599,7 +665,12 @@ export function initConfig() {
                     return 0;
                 };
 
-                let speed = readSpeed(mv.walk);
+                // Швидкість поточного способу руху токена. Лазіння й плавання — не
+                // менше за пішу, як у лінійці a5e; де окремої немає — піша
+                const mode = this.token?.document?.movementAction ?? "walk";
+                const walk = readSpeed(mv.walk);
+                let speed  = readSpeed(mv[mode]);
+                if (!speed || mode === "climb" || mode === "swim") speed = Math.max(speed, walk);
                 // Пішої може не бути зовсім (літаючі/плаваючі істоти) — беремо
                 // найбільшу з наявних, щоб не показати порожню шкалу
                 if (!speed) {
@@ -621,10 +692,11 @@ export function initConfig() {
         class A5eButtonHud extends ARGON.ButtonHud {
             get visible() { return !(game.combat?.started ?? false); }
             async _getButtons() {
-                // A5E API: actor.triggerRest(options); непорожні options пропускають діалог
+                // A5E API: actor.triggerRest(options); непорожні options пропускають
+                // діалог, тож довгому відпочинку даємо повний набір (longRestOptions)
                 return [
                     { label: "enhancedcombathud-a5e.hud.longRest.name",
-                      onClick: () => this.actor.triggerRest?.({ restType: "long" }),
+                      onClick: () => this.actor.triggerRest?.(longRestOptions()),
                       icon: "fas fa-bed" },
                     { label: "enhancedcombathud-a5e.hud.shortRest.name",
                       onClick: () => this.actor.triggerRest?.({ restType: "short" }),
@@ -645,7 +717,9 @@ export function initConfig() {
             get slots()            { return []; }
             async _getSets()       { return {}; }
             async getDefaultSets() { return {}; }
-            async render()         { return; }
+            // hidden обов'язковий: у компактному стилі порожній блок інакше
+            // лишає зайвий відступ біля портрета
+            async render()         { this.setVisibility(); }
         }
         CoreHUD.defineWeaponSets(A5eEmptyWeaponSets);
         CoreHUD.defineSupportedActorTypes(["character", "npc"]);

@@ -37,20 +37,25 @@ export function updateDrawerStyles(fontSize) {
     // колонки; шрифт на ширину не впливає, інакше панель лізе на панель дій.
     // ">" у :has — не прибирати: ядро додає панелі прямо в корінь HUD, а
     // пошук лише серед дітей не змушує браузер перевіряти селектор на кожне
-    // перемальовування кнопок і квадратиків руху всередині HUD
+    // перемальовування кнопок і квадратиків руху всередині HUD.
+    // Компактний стиль Argon 6 (ech-style-fantasy) має власну ширину шухляди
+    // й вкладки фіксованої висоти — там міняємо лише шрифт самих списків
+    const classic = "body:not(.ech-style-fantasy)";
+    const compact = "body.ech-style-fantasy";
     style.textContent = `
-        .ability-menu,
-        .ability-menu .collapsible-panel {
+        ${classic} .ability-menu,
+        ${classic} .ability-menu .collapsible-panel {
             width: 375px !important;
             min-width: 375px !important;
             font-size: ${fontSize}px !important;
         }
-        .extended-combat-hud:has(> .movement-hud:not(.hidden)) > .ability-menu,
-        .extended-combat-hud:has(> .movement-hud:not(.hidden)) > .ability-menu .collapsible-panel {
+        ${classic} .extended-combat-hud:has(> .movement-hud:not(.hidden)) > .ability-menu,
+        ${classic} .extended-combat-hud:has(> .movement-hud:not(.hidden)) > .ability-menu .collapsible-panel {
             width: 490px !important;
             min-width: 490px !important;
         }
-        .ability-menu * {
+        ${classic} .ability-menu *,
+        ${compact} .ability-menu .collapsible-panel * {
             font-size: ${fontSize}px !important;
         }
     `;
