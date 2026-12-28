@@ -336,6 +336,56 @@ body.game .extended-combat-hud .ability-menu ul.ability-toggle li::after {
                  "Font Awesome 5 Pro", "FontAwesome" !important;
 }
 
+/* ─── Іконки станів на портреті ───
+   Рівень втоми, розладу тощо — числом у куті */
+body.game .portrait-hud .effect-icon {
+    position: relative;
+}
+body.game .portrait-hud .effect-icon[data-level]::after {
+    content: attr(data-level);
+    position: absolute;
+    right: -3px;
+    bottom: -3px;
+    min-width: 12px;
+    padding: 0 2px;
+    border-radius: 3px;
+    background: rgba(10, 13, 18, 0.9);
+    color: var(--a5e-hud-text);
+    font: 700 10px/12px var(--font-sans, sans-serif);
+    text-align: center;
+    text-shadow: none;
+    pointer-events: none;
+}
+
+/* У класичному стилі іконки лежать просто на портреті, і білі значки a5e
+   губляться на світлому — даємо підкладку. HUD там зменшений, тож і число
+   рівня більше */
+body.game:not(.ech-style-fantasy) .portrait-hud .effect-icon {
+    background: rgba(10, 13, 18, 0.7);
+    border-radius: 3px;
+}
+body.game:not(.ech-style-fantasy) .portrait-hud .effect-icon[data-level]::after {
+    min-width: 16px;
+    font-size: 16px;
+    line-height: 16px;
+}
+
+/* ─── Опис у підказках ───
+   Ядро обрізає його на 200px, тож не влазила навіть концентрація. Ділимо на
+   масштаб підказок із налаштувань Argon, щоб великі не вилазили за екран */
+body.game .ech-tooltip {
+    max-height: calc((100vh - 140px) / var(--ech-tooltip-scale, 1));
+}
+body.game .ech-tooltip .ech-tooltip-body .ech-tooltip-description {
+    max-height: calc(45vh / var(--ech-tooltip-scale, 1));
+    scroll-behavior: auto; /* плавна прокрутка губить швидкі оберти коліщатка */
+}
+/* Довший гортається коліщатком — затухання внизу показує, що є ще текст */
+body.game .ech-tooltip .ech-tooltip-description.a5e-scrollable {
+    padding-bottom: 1.5rem;
+    mask-image: linear-gradient(to bottom, black calc(100% - 1.75rem), transparent);
+}
+
 /* ═══ Компактний стиль Argon 6 (ech-style-fantasy) ═════════════
    Ядро саме виводить усі кольори з --ech-* (їх ми задали в :root), тож
    тут лише уточнення через його ж змінні --fx-* та --slot-tint. Фони й

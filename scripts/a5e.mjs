@@ -238,6 +238,57 @@ export function initConfig() {
                      propertiesLabel: "enhancedcombathud-a5e.tooltip.properties.name" };
         }
 
+        // ── Tooltip ───────────────────────────────────────────────────────────
+        // Довгий опис ядро збирається гортати коліщатком, але сам елемент для
+        // цього ніде не задає, тож усе нижче межі висоти прочитати неможливо
+        class A5eTooltip extends ARGON.CORE.Tooltip {
+            async render(...args) {
+                const element = await super.render(...args);
+                const text = this.element.querySelector(".ech-tooltip-description");
+                this._scrollableElement = text;
+                text?.classList.toggle("a5e-scrollable", text.scrollHeight > text.clientHeight + 1);
+                return element;
+            }
+        }
+        CoreHUD.defineTooltip(A5eTooltip);
+
+        // ── Effect icons ──────────────────────────────────────────────────────
+        // Рівень багаторівневого стану (втома, розлад…) для його власного ефекту
+        function getEffectLevel(actor, effect) {
+            const id = Array.from(effect?.statuses ?? []).find(s =>
+                (s in (CONFIG.A5E?.multiLevelConditionsMaxLevel ?? {}))
+                && CONFIG.statusEffects.find(c => c.id === s)?._id === effect.id);
+            const value = actor?.system.attributes?.[id];
+            return value > 0 ? { id, value } : null;
+        }
+
+        class A5eEffect extends ARGON.PORTRAIT.Effect {
+            constructor(effect) {
+                super(effect);
+                // Раніше за обробник ядра: воно видаляє ефект цілком, а число
+                // рівня в system.attributes лишилося б. Знімаємо один рівень
+                this.element.addEventListener("contextmenu", (event) => {
+                    if (!this.effect.level) return;
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    this.actor.toggleStatusEffect(this.effect.level.id, { active: false });
+                }, { capture: true });
+            }
+            get label() {
+                const { name, level } = this.effect;
+                return level ? `${name} (${level.value})` : name;
+            }
+            async _renderInner() {
+                await super._renderInner();
+                if (this.effect.level) this.element.dataset.level = this.effect.level.value;
+            }
+            // Як у панелі ефектів a5e: клік додає рівень
+            async _onLeftClick() {
+                if (this.effect.level)
+                    await this.actor.toggleStatusEffect(this.effect.level.id, { active: true });
+            }
+        }
+
         // ── Portrait ──────────────────────────────────────────────────────────
         class A5ePortraitPanel extends ARGON.PORTRAIT.PortraitPanel {
             get description() {
@@ -257,6 +308,25 @@ export function initConfig() {
                 }
                 return "";
             }
+
+            get effectClass() { return A5eEffect; }
+            // Ядро бере actor.temporaryEffects, а у Foundry v14 туди входять лише
+            // ефекти з тривалістю. Стани a5e її не мають (крім концентрації від
+            // закляття), тож іконок не було. Беремо також усе, що є станом або
+            // що Foundry показує на токені
+            async getEffects() {
+                const SHOW = CONST.ACTIVE_EFFECT_SHOW_ICON; // немає до v14
+                const shown = Array.from(this.actor.allApplicableEffects()).filter(e => {
+                    if (!e.active || (SHOW && e.showIcon === SHOW.NEVER)) return false;
+                    return e.isTemporary || e.statuses.size > 0 || e.system?.effectType === "onUse"
+                        || (!!SHOW && e.showIcon === SHOW.ALWAYS);
+                });
+                return shown
+                    .sort((a, b) => a.name.localeCompare(b.name, game.i18n.lang))
+                    .map(e => ({ img: e.img, name: e.name, uuid: e.uuid, tooltip: e.description ?? "",
+                                 level: getEffectLevel(this.actor, e) }));
+            }
+
             get isDead()     { return this.isDying && this.actor.type !== "character"; }
             get isDying()    { return (this.actor.system.attributes?.hp?.value ?? 1) <= 0; }
             get successes()  { return this.actor.system.attributes?.death?.success ?? 0; }
